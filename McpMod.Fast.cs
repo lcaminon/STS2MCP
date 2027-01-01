@@ -191,6 +191,9 @@ public static partial class McpMod
                 last = probe.Fingerprint;
                 lastChangeAt = now;
             }
+            NoteAutoActivity();
+            if (AutoRevoked())
+                return new Settled { Probe = probe, Outcome = "auto_off" };
             if (!changed && probe.Fingerprint != before) changed = true;
 
             // Nothing visible changed and the game never got busy: the action had no lasting effect to wait for.
@@ -229,6 +232,7 @@ public static partial class McpMod
     private static void AttachState(Dictionary<string, object?> result, Settled settled, string format)
     {
         result["settled"] = settled.Outcome;
+        if (AutoRevoked()) result["auto_off"] = AutoRefusal(_requestTicket);
         result["state"] = format switch
         {
             "json" => settled.Probe.State,
@@ -250,9 +254,9 @@ public static partial class McpMod
 
         Func<Dictionary<string, object?>> buildState = multiplayer ? BuildMultiplayerGameState : BuildGameState;
         Func<string, Dictionary<string, JsonElement>, Dictionary<string, object?>> execute = (a, d) =>
-            RunOnMainThread(() => a == "menu_select"
+            RunGameAction(() => a == "menu_select"
                 ? ExecuteMenuSelect(GetString(d, "option") ?? "", GetString(d, "seed"))
-                : multiplayer ? ExecuteMultiplayerAction(a, d) : ExecuteAction(a, d)).GetAwaiter().GetResult();
+                : multiplayer ? ExecuteMultiplayerAction(a, d) : ExecuteAction(a, d));
         string format = GetString(data, "format") ?? "compact";
 
         try
@@ -276,7 +280,7 @@ public static partial class McpMod
         result.TryGetValue("status", out var status) && status?.ToString() == "error";
 
     private static bool IsNotReadyYet(string action, Dictionary<string, object?> result) =>
-        IsErrorResult(result) && (action == "proceed"
+        IsErrorResult(result) && !AutoRevoked() && (action == "proceed"
             || (action == "choose_event_option"
                 && result.GetValueOrDefault("error")?.ToString()?.StartsWith("No event options") == true));
 

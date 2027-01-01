@@ -12,6 +12,9 @@ HTTP API served by the STS2_MCP mod on `localhost:15526`. No authentication. Loc
 - `GET  /api/v1/wiki` — fuzzy-search discovered card/relic wiki entries
 - `GET  /api/v1/profiles` — list profile slots
 - `POST /api/v1/profiles` — switch or delete profile slots
+- `GET  /api/v1/run_history` — choices made so far in the current run
+- `GET  /api/v1/auto` — read the auto mode button
+- `POST /api/v1/auto` — wait for the button, or give the controls back
 
 The endpoints are mutually exclusive: calling singleplayer during a multiplayer run (or vice versa) returns HTTP 409.
 
@@ -1042,6 +1045,38 @@ Delete an inactive profile slot:
 | `profile_id` | int | Yes | Profile slot, from 1 to 3 |
 
 Switching is rejected during a run. Deleting the active profile is rejected; switch away first if you need to remove a slot.
+
+---
+
+## Run history
+
+`GET /api/v1/run_history?from_floor=1`: plain text, one line per floor of the current run, from the history the game keeps in the run itself. `+` taken, `-` refused. `[Claude]` marks the floors where an action came through this API, also after the run was saved and resumed. 409 when no run is in progress.
+
+---
+
+## Auto mode
+
+An in-game button, shown during a run, lends the run to a waiting client. Only the button switches auto mode on; HTTP can only wait for it or switch it off.
+
+`GET /api/v1/auto`:
+
+```jsonc
+{
+  "status": "ok",
+  "on": true,
+  "ticket": 3,             // new at each switch-on; omitted when off
+  "claude": "playing",     // "playing", "reading" (has the controls, no action yet), "ready" (waiting for the button), "loading" or "absent"
+  "note": "...",           // reason of the last release, if any
+  "multiplayer": false
+}
+```
+
+`POST /api/v1/auto`, same answer:
+- `{ "action": "wait", "timeout_ms": 10000 }`: blocks until the button is on or the time is up (max 60000).
+- `{ "action": "loading" }`: shows a turning wheel until the next `wait`, 90 s at most.
+- `{ "action": "release", "ticket": 3, "note": "run over" }`: switches auto mode off. Ignored if the ticket is not the current one.
+
+Send `"auto": <ticket>` with every game action. Once the player clicks again, the mod refuses the action, stops a running `play_turn` before its next card, ends a `wait` early, and adds `auto_off` to the answer. Requests without `auto` are refused only while an auto mode session has the controls. In return, the button is hidden for two minutes after the last accepted action without `auto` (`other_session` is true).
 
 ---
 

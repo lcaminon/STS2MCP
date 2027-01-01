@@ -88,6 +88,7 @@ public static partial class McpMod
             // Connect to main thread process frame for action execution
             var tree = (SceneTree)Engine.GetMainLoop();
             tree.Connect(SceneTree.SignalName.ProcessFrame, Callable.From(ProcessMainThreadQueue));
+            tree.Connect(SceneTree.SignalName.ProcessFrame, Callable.From(UpdateAutoButton));
 
             int port = LoadPort();
 
@@ -104,6 +105,7 @@ public static partial class McpMod
             _serverThread.Start();
 
             GD.Print($"[STS2 MCP] v{Version} server started on http://localhost:{port}/");
+            StartClaudeIfAsked();
         }
         catch (Exception ex)
         {
@@ -174,6 +176,7 @@ public static partial class McpMod
 
     private static void HandleRequest(HttpListenerContext context)
     {
+        _requestTicket = 0;
         try
         {
             var request = context.Request;
@@ -229,6 +232,17 @@ public static partial class McpMod
                     HandlePostMultiplayerAction(request, response);
                 else
                     SendError(response, 405, "Method not allowed");
+            }
+            else if (path == "/api/v1/run_history")
+            {
+                if (request.HttpMethod == "GET")
+                    HandleGetRunHistory(request, response);
+                else
+                    SendError(response, 405, "Method not allowed");
+            }
+            else if (path == "/api/v1/auto")
+            {
+                HandleAuto(request, response);
             }
             else if (path == "/api/v1/profiles")
             {
@@ -355,6 +369,7 @@ public static partial class McpMod
         }
 
         string action = actionElem.GetString() ?? "";
+        _requestTicket = GetInt(parsed, "auto", 0);
 
         if (TryHandleFastAction(action, parsed, response, multiplayer: true))
             return;
@@ -369,8 +384,7 @@ public static partial class McpMod
             {
                 var option = parsed.TryGetValue("option", out var optElem) ? optElem.GetString() ?? "" : "";
                 var seed = parsed.TryGetValue("seed", out var seedElem) ? seedElem.GetString() : null;
-                var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed));
-                var result = resultTask.GetAwaiter().GetResult();
+                var result = RunGameAction(() => ExecuteMenuSelect(option, seed));
                 SendJson(response, result);
             }
             catch (Exception ex)
@@ -382,8 +396,7 @@ public static partial class McpMod
 
         try
         {
-            var resultTask = RunOnMainThread(() => ExecuteMultiplayerAction(action, parsed));
-            var result = resultTask.GetAwaiter().GetResult();
+            var result = RunGameAction(() => ExecuteMultiplayerAction(action, parsed));
             SendJson(response, result);
         }
         catch (Exception ex)
@@ -466,6 +479,7 @@ public static partial class McpMod
         }
 
         string action = actionElem.GetString() ?? "";
+        _requestTicket = GetInt(parsed, "auto", 0);
 
         if (TryHandleFastAction(action, parsed, response, multiplayer: false))
             return;
@@ -477,8 +491,7 @@ public static partial class McpMod
             {
                 var option = parsed.TryGetValue("option", out var optElem) ? optElem.GetString() ?? "" : "";
                 var seed = parsed.TryGetValue("seed", out var seedElem) ? seedElem.GetString() : null;
-                var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed));
-                var result = resultTask.GetAwaiter().GetResult();
+                var result = RunGameAction(() => ExecuteMenuSelect(option, seed));
                 SendJson(response, result);
             }
             catch (Exception ex)
@@ -490,8 +503,7 @@ public static partial class McpMod
 
         try
         {
-            var resultTask = RunOnMainThread(() => ExecuteAction(action, parsed));
-            var result = resultTask.GetAwaiter().GetResult();
+            var result = RunGameAction(() => ExecuteAction(action, parsed));
             SendJson(response, result);
         }
         catch (Exception ex)
