@@ -371,7 +371,9 @@ public static partial class McpMod
         for (int i = 0; i < now.Count && i < then.Count; i++)
         {
             if (now[i].GetValueOrDefault("is_local") is true) continue;
-            string who = $"P{i + 1} {now[i].GetValueOrDefault("character")}";
+            string who = now[i].GetValueOrDefault("name") is string playerName && playerName.Length > 0
+                ? $"{playerName} ({now[i].GetValueOrDefault("character")})"
+                : $"P{i + 1} {now[i].GetValueOrDefault("character")}";
 
             var left = ListOf(then[i], "hand").Select(c => c.GetValueOrDefault("name")?.ToString() ?? "?").ToList();
             var joined = new List<string>();

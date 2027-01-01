@@ -843,6 +843,8 @@ public static partial class McpMod
         catch { return false; }
     }
 
+    private static string? SafeGetPlayerName(ulong playerId) => SafeGetPlayerName(PlatformUtil.PrimaryPlatform, playerId);
+
     private static string? SafeGetPlayerName(PlatformType platform, ulong playerId)
     {
         try { return PlatformUtil.GetPlayerName(platform, playerId); }

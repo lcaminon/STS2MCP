@@ -467,6 +467,7 @@ public static partial class McpMod
             var entry = new Dictionary<string, object?>
             {
                 ["character"] = SafeGetText(() => player.Character.Title),
+                ["name"] = SafeGetPlayerName(player.NetId),
                 ["is_local"] = LocalContext.IsMe(player),
                 ["hp"] = player.Creature.CurrentHp,
                 ["max_hp"] = player.Creature.MaxHp,
