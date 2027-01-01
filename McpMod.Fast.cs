@@ -356,8 +356,41 @@ public static partial class McpMod
         var settled = WaitSettled(buildState, until == "idle" ? null : before.Fingerprint, timeoutMs, timeoutMs, predicate);
 
         var result = new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"wait until {until}" };
+        var events = TeammateEvents(before.State, settled.Probe.State);
+        if (events.Count > 0) result["log"] = events;
         AttachState(result, settled, format);
         return result;
+    }
+
+    /// <summary>What the teammates did between two states: cards that left or joined their hand, energy, end of turn.</summary>
+    private static List<string> TeammateEvents(Dictionary<string, object?> before, Dictionary<string, object?> after)
+    {
+        var events = new List<string>();
+        var then = ListOf(before, "players");
+        var now = ListOf(after, "players");
+        for (int i = 0; i < now.Count && i < then.Count; i++)
+        {
+            if (now[i].GetValueOrDefault("is_local") is true) continue;
+            string who = $"P{i + 1} {now[i].GetValueOrDefault("character")}";
+
+            var left = ListOf(then[i], "hand").Select(c => c.GetValueOrDefault("name")?.ToString() ?? "?").ToList();
+            var joined = new List<string>();
+            foreach (string name in ListOf(now[i], "hand").Select(c => c.GetValueOrDefault("name")?.ToString() ?? "?"))
+            {
+                if (!left.Remove(name)) joined.Add(name);
+            }
+            string energy = Equals(then[i].GetValueOrDefault("energy"), now[i].GetValueOrDefault("energy"))
+                ? ""
+                : $" (energy {then[i].GetValueOrDefault("energy")} -> {now[i].GetValueOrDefault("energy")})";
+            if (left.Count > 0) events.Add($"{who} played or lost: {string.Join(", ", left)}{energy}");
+            if (joined.Count > 0) events.Add($"{who} got in hand: {string.Join(", ", joined)}");
+
+            bool wasReady = then[i].GetValueOrDefault("is_ready_to_end_turn") is true;
+            bool isReady = now[i].GetValueOrDefault("is_ready_to_end_turn") is true;
+            if (isReady && !wasReady) events.Add($"{who} ended their turn");
+            if (!isReady && wasReady) events.Add($"{who} took back their end of turn");
+        }
+        return events;
     }
 
     private static HashSet<string> HandUids(Probe probe)
