@@ -81,18 +81,30 @@ public static partial class McpMod
             sb.AppendLine($"**{topPlayer["character"]}** - HP: {topPlayer["hp"]}/{topPlayer["max_hp"]} | Gold: {topPlayer["gold"]}{stars}");
             sb.AppendLine();
 
-            FormatListSection(sb, "Relics", topPlayer, "relics", r =>
+            if (_compactFormat)
             {
-                string counter = r.TryGetValue("counter", out var c) && c != null ? $" [{c}]" : "";
-                return $"- **{r["name"]}**{counter}: {r["description"]}";
-            });
-            FormatPotionsSection(sb, topPlayer);
+                AppendCompactRelics(sb, topPlayer);
+                AppendCompactPotions(sb, topPlayer);
+                sb.AppendLine();
+            }
+            else
+            {
+                FormatListSection(sb, "Relics", topPlayer, "relics", r =>
+                {
+                    string counter = r.TryGetValue("counter", out var c) && c != null ? $" [{c}]" : "";
+                    return $"- **{r["name"]}**{counter}: {r["description"]}";
+                });
+                FormatPotionsSection(sb, topPlayer);
+            }
         }
 
         if (state.TryGetValue("battle", out var battleObj) && battleObj is Dictionary<string, object?> battle)
         {
             var battlePlayer = state.TryGetValue("player", out var bp) && bp is Dictionary<string, object?> bpd ? bpd : null;
-            FormatBattleMarkdown(sb, battle, battlePlayer);
+            if (_compactFormat)
+                FormatBattleCompact(sb, battle, battlePlayer);
+            else
+                FormatBattleMarkdown(sb, battle, battlePlayer);
         }
 
         if (state.TryGetValue("event", out var eventObj) && eventObj is Dictionary<string, object?> eventData)
@@ -171,6 +183,12 @@ public static partial class McpMod
             sb.AppendLine($"## Overlay: {overlayData.GetValueOrDefault("screen_type")}");
             sb.AppendLine(overlayData.GetValueOrDefault("message")?.ToString());
             sb.AppendLine();
+        }
+
+        if (_compactFormat)
+        {
+            AppendCompactNewDescriptions(sb);
+            return sb.ToString();
         }
 
         // Keyword glossary - collect all unique keyword definitions
@@ -543,6 +561,12 @@ public static partial class McpMod
             sb.AppendLine();
         }
 
+        if (shop.TryGetValue("is_blitz", out var blitz) && blitz is true)
+        {
+            FormatBlitzShopMarkdown(sb, shop);
+            return;
+        }
+
         if (shop.TryGetValue("items", out var itemsObj) && itemsObj is List<Dictionary<string, object?>> items)
         {
             sb.AppendLine("## Shop Inventory");
@@ -575,6 +599,31 @@ public static partial class McpMod
                     _ => "Unknown item"
                 };
                 sb.AppendLine($"- [{item["index"]}] {desc} - {priceTag}{saleTag}{affordTag}");
+            }
+            sb.AppendLine();
+        }
+
+        bool canProceed = shop.TryGetValue("can_proceed", out var cp) && cp is true;
+        sb.AppendLine($"**Can proceed:** {(canProceed ? "Yes" : "No")}");
+        sb.AppendLine();
+    }
+
+    private static void FormatBlitzShopMarkdown(StringBuilder sb, Dictionary<string, object?> shop)
+    {
+        sb.AppendLine("## Blitz Merchant");
+        sb.AppendLine($"**Choices remaining:** {shop.GetValueOrDefault("choices_remaining")}");
+        sb.AppendLine("Each entry is a service, not a card. Use `shop_purchase(index)` to pick one; some open a follow-up card/relic selection.");
+        sb.AppendLine();
+
+        if (shop.TryGetValue("items", out var itemsObj) && itemsObj is List<Dictionary<string, object?>> items)
+        {
+            foreach (var item in items)
+            {
+                string status = item.GetValueOrDefault("status")?.ToString() ?? "";
+                string tag = status == "Available" ? "" : $" ({status.ToUpperInvariant()})";
+                string rare = item.GetValueOrDefault("is_rare") is true ? " **RARE**" : "";
+                string cursed = item.GetValueOrDefault("is_cursed") is true ? " **CURSED**" : "";
+                sb.AppendLine($"- [{item["index"]}] **{item.GetValueOrDefault("title")}** [{item.GetValueOrDefault("type")}] - {item.GetValueOrDefault("description")}{rare}{cursed}{tag}");
             }
             sb.AppendLine();
         }
@@ -1073,11 +1122,15 @@ public static partial class McpMod
             return;
 
         sb.AppendLine("## Treasure Bids");
+        if (treasureData.TryGetValue("round", out var round) && treasureData.TryGetValue("rounds", out var rounds))
+            sb.AppendLine($"Round {round}/{rounds}");
         foreach (var bid in bids)
         {
             string youTag = bid["is_local"] is true ? " (YOU)" : "";
-            if (bid["voted"] is true)
-                sb.AppendLine($"- **{bid["player"]}**{youTag}: bid on relic #{bid["vote_relic_index"]}");
+            if (bid.GetValueOrDefault("voted_skip") is true)
+                sb.AppendLine($"- **{bid["player"]}**{youTag}: skips");
+            else if (bid["voted"] is true)
+                sb.AppendLine($"- **{bid["player"]}**{youTag}: bid on [{bid["vote_relic_index"]}] {bid.GetValueOrDefault("vote_relic_name")}");
             else
                 sb.AppendLine($"- **{bid["player"]}**{youTag}: *waiting...*");
         }

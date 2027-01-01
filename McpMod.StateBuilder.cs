@@ -87,7 +87,7 @@ public static partial class McpMod
                     result["message"] = "Select game mode.";
 
                     var modeOptions = new List<Dictionary<string, object?>>();
-                    var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_customButton", "custom") };
+                    var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_blitzButton", "blitz"), ("_customButton", "custom") };
                     foreach (var (fieldName, label) in modeFields)
                     {
                         try
@@ -118,7 +118,7 @@ public static partial class McpMod
                         result["message"] = "Multiplayer host: select game mode.";
 
                         var modeOptions = new List<Dictionary<string, object?>>();
-                        var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_customButton", "custom") };
+                        var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_blitzButton", "blitz"), ("_customButton", "custom") };
                         foreach (var (fieldName, label) in modeFields)
                         {
                             try
@@ -197,8 +197,8 @@ public static partial class McpMod
                 // Check for character select screen
                 if (result.ContainsKey("menu_screen") == false)
                 {
-                    var charSelect = FindFirst<NCharacterSelectScreen>(tree.Root);
-                    if (charSelect != null && IsNodeVisible(charSelect))
+                    var charSelect = FindVisibleCharacterSelectScreen(tree.Root);
+                    if (charSelect != null)
                     {
                         AddCharacterSelectMenuState(result, charSelect);
                     }
@@ -391,8 +391,8 @@ public static partial class McpMod
         {
             if (tree?.Root != null)
             {
-                var activeCharSelect = FindFirst<NCharacterSelectScreen>(tree.Root);
-                if (activeCharSelect != null && IsNodeVisible(activeCharSelect))
+                var activeCharSelect = FindVisibleCharacterSelectScreen(tree.Root);
+                if (activeCharSelect != null)
                 {
                     AddCharacterSelectMenuState(result, activeCharSelect);
                     return result;
@@ -585,8 +585,8 @@ public static partial class McpMod
         }
         else if (currentRoom == null && tree?.Root != null)
         {
-            var activeCharSelect = FindFirst<NCharacterSelectScreen>(tree.Root);
-            if (activeCharSelect != null && IsNodeVisible(activeCharSelect))
+            var activeCharSelect = FindVisibleCharacterSelectScreen(tree.Root);
+            if (activeCharSelect != null)
             {
                 AddCharacterSelectMenuState(result, activeCharSelect);
             }
@@ -622,11 +622,12 @@ public static partial class McpMod
 
     private static void AddCharacterSelectMenuState(
         Dictionary<string, object?> result,
-        NCharacterSelectScreen charSelect)
+        Control charSelect)
     {
+        bool isBlitz = charSelect is MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen;
         result["state_type"] = "menu";
-        result["menu_screen"] = "character_select";
-        result["message"] = "Select a character.";
+        result["menu_screen"] = isBlitz ? "blitz_character_select" : "character_select";
+        result["message"] = isBlitz ? "Blitz: select a character and an ascension, then embark." : "Select a character.";
 
         var buttons = FindAll<NCharacterSelectButton>(charSelect);
         var characters = new List<Dictionary<string, object?>>();
@@ -740,7 +741,12 @@ public static partial class McpMod
         bool isMpCharSelect = false;
         try
         {
-            var lobby = charSelect.Lobby;
+            var lobby = GetCharacterSelectLobby(charSelect);
+            if (lobby != null)
+            {
+                result["ascension"] = lobby.Ascension;
+                result["max_ascension"] = lobby.MaxAscension;
+            }
             if (lobby != null && lobby.NetService != null && lobby.NetService.Type.IsMultiplayer())
             {
                 isMpCharSelect = true;
@@ -1259,6 +1265,7 @@ public static partial class McpMod
 
         var state = BuildCardInfo(card);
         state["index"] = index;
+        state["uid"] = StableCardUid(card);
         state["description"] = SafeGetCardDescription(card); // hand cards use default pile
         state["target_type"] = card.TargetType.ToString();
         state["can_play"] = unplayableReason == UnplayableReason.None;
@@ -1321,11 +1328,8 @@ public static partial class McpMod
         var monster = creature.Monster;
         string baseId = monster?.Id.Entry ?? "unknown";
 
-        // Generate entity_id like "jaw_worm_0"
-        if (!entityCounts.TryGetValue(baseId, out int count))
-            count = 0;
-        entityCounts[baseId] = count + 1;
-        string entityId = $"{baseId}_{count}";
+        // entity_id like "JAW_WORM_0", kept for the whole combat (no renumbering after a death)
+        string entityId = StableEnemyId(creature);
 
         var state = new Dictionary<string, object?>
         {
@@ -1573,6 +1577,9 @@ public static partial class McpMod
             return state;
         }
 
+        if (inventory.IsBlitzShop)
+            return BuildBlitzShopState(inventory);
+
         var items = new List<Dictionary<string, object?>>();
         int index = 0;
 
@@ -1666,6 +1673,38 @@ public static partial class McpMod
         var proceedButton = NMerchantRoom.Instance?.ProceedButton;
         state["can_proceed"] = proceedButton?.IsEnabled ?? false;
 
+        return state;
+    }
+
+    /// <summary>Blitz merchant: a list of services (upgrade, remove, relic, heal...) instead of goods, with a limited number of picks.</summary>
+    private static Dictionary<string, object?> BuildBlitzShopState(MerchantInventory inventory)
+    {
+        var state = new Dictionary<string, object?> { ["is_blitz"] = true };
+        var items = new List<Dictionary<string, object?>>();
+        int index = 0;
+
+        foreach (var entry in inventory.BlitzEntries)
+        {
+            items.Add(new Dictionary<string, object?>
+            {
+                ["index"] = index++,
+                ["category"] = "blitz",
+                ["type"] = entry.MerchantEntryType.ToString(),
+                ["title"] = SafeGetText(() => entry.Title),
+                ["description"] = SafeGetText(() => entry.Description),
+                ["status"] = entry.Status.ToString(),
+                ["price"] = entry.Cost,
+                ["is_stocked"] = entry.IsStocked,
+                ["can_afford"] = entry.EnoughGold,
+                ["is_rare"] = entry.IsRare,
+                ["is_cursed"] = entry.IsCursed,
+                ["keywords"] = BuildHoverTips(entry.HoverTips)
+            });
+        }
+
+        state["items"] = items;
+        state["choices_remaining"] = inventory.BlitzChoicesRemaining;
+        state["can_proceed"] = NMerchantRoom.Instance?.ProceedButton?.IsEnabled ?? false;
         return state;
     }
 
@@ -2285,6 +2324,17 @@ public static partial class McpMod
         return state;
     }
 
+    /// <summary>Relic holders that carry a relic, in display order; the collection keeps empty layout holders too.</summary>
+    internal static List<NTreasureRoomRelicHolder> GetTreasureHolders(NTreasureRoomRelicCollection relicCollection)
+    {
+        var inUse = relicCollection.HoldersInUse?.Where(h => h.Relic?.Model != null).ToList();
+        if (inUse is { Count: > 0 })
+            return inUse;
+        return FindAll<NTreasureRoomRelicHolder>(relicCollection)
+            .Where(h => h.Relic?.Model != null)
+            .ToList();
+    }
+
     private static Dictionary<string, object?> BuildTreasureState(TreasureRoom treasureRoom, RunState runState)
     {
         var state = new Dictionary<string, object?>();
@@ -2311,16 +2361,11 @@ public static partial class McpMod
         var relicCollection = treasureUI.GetNodeOrNull<NTreasureRoomRelicCollection>("%RelicCollection");
         if (relicCollection?.Visible == true)
         {
-            var holders = FindAll<NTreasureRoomRelicHolder>(relicCollection)
-                .Where(h => h.IsEnabled && h.Visible)
-                .ToList();
-
             var relics = new List<Dictionary<string, object?>>();
             int index = 0;
-            foreach (var holder in holders)
+            foreach (var holder in GetTreasureHolders(relicCollection))
             {
-                var relic = holder.Relic?.Model;
-                if (relic == null) continue;
+                var relic = holder.Relic!.Model;
                 relics.Add(new Dictionary<string, object?>
                 {
                     ["index"] = index,
@@ -2328,6 +2373,7 @@ public static partial class McpMod
                     ["name"] = SafeGetText(() => relic.Title),
                     ["description"] = SafeGetText(() => relic.DynamicDescription),
                     ["rarity"] = relic.Rarity.ToString(),
+                    ["can_pick"] = holder.IsEnabled && holder.Visible,
                     ["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic)
                 });
                 index++;

@@ -373,41 +373,64 @@ public static partial class McpMod
         // as a human click or the game's own AutoSlay handler.
         var state = BuildTreasureState(treasureRoom, runState);
 
-        // Add per-player bid data
+        // Per-player bids, read from the holders themselves (the synchronizer's vote type is private)
         try
         {
-            var treasureSync = RunManager.Instance.TreasureRoomRelicSynchronizer;
-            var currentRelics = treasureSync.CurrentRelics;
+            var treasureUI = FindFirst<NTreasureRoom>(((Godot.SceneTree)Godot.Engine.GetMainLoop()).Root);
+            var relicCollection = treasureUI?.GetNodeOrNull<NTreasureRoomRelicCollection>("%RelicCollection");
+            var holders = relicCollection?.Visible == true ? GetTreasureHolders(relicCollection) : new List<NTreasureRoomRelicHolder>();
+            state["is_bidding_phase"] = holders.Count > 0;
 
-            state["is_bidding_phase"] = currentRelics != null;
-
-            if (currentRelics != null)
+            if (holders.Count > 0)
             {
                 var bids = new List<Dictionary<string, object?>>();
                 foreach (var player in runState.Players)
                 {
-                    var vote = treasureSync.GetPlayerVote(player);
+                    int? voteIndex = null;
+                    for (int i = 0; i < holders.Count; i++)
+                    {
+                        if (InvokePrivateBool(holders[i], "PlayerVotedForRelic", player)) { voteIndex = i; break; }
+                    }
+                    bool votedSkip = voteIndex == null && treasureUI != null && InvokePrivateBool(treasureUI, "IsPlayerVotingForSkip", player);
+                    string? relicName = voteIndex is int vi ? SafeGetText(() => holders[vi].Relic?.Model?.Title) : null;
                     bids.Add(new Dictionary<string, object?>
                     {
                         ["player"] = SafeGetText(() => player.Character.Title),
                         ["is_local"] = LocalContext.IsMe(player),
-                        ["voted"] = vote != null,
-                        ["vote_relic_index"] = vote
+                        ["voted"] = voteIndex != null || votedSkip,
+                        ["vote_relic_index"] = voteIndex,
+                        ["vote_relic_name"] = relicName,
+                        ["voted_skip"] = votedSkip
                     });
                 }
                 state["bids"] = bids;
                 state["all_bid"] = bids.All(b => b["voted"] is true);
             }
+
+            var treasureSync = RunManager.Instance.TreasureRoomRelicSynchronizer;
+            var roundsField = treasureSync.GetType().GetField("_rounds", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var currentRoundField = treasureSync.GetType().GetField("_currentRound", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (roundsField?.GetValue(treasureSync) is int rounds && currentRoundField?.GetValue(treasureSync) is int currentRound)
+            {
+                state["round"] = currentRound + 1;
+                state["rounds"] = rounds;
+            }
         }
-        catch
+        catch (Exception e)
         {
-            // TreasureRoomRelicSynchronizer may not be available
+            state["bids_error"] = e.Message;
         }
 
         // All players summary
         state["players"] = BuildAllPlayersState(runState);
 
         return state;
+    }
+
+    private static bool InvokePrivateBool(object target, string method, params object[] args)
+    {
+        var m = target.GetType().GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        return m?.Invoke(target, args) is true;
     }
 
     private static List<Dictionary<string, object?>> BuildAllPlayersState(RunState runState)

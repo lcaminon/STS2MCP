@@ -106,19 +106,37 @@ public static partial class McpMod
         if (combatState == null)
             return Error("No combat state");
 
-        // Get card by index in hand
-        if (!data.TryGetValue("card_index", out var indexElem))
-            return Error("Missing 'card_index'");
-
-        int cardIndex = indexElem.GetInt32();
         var hand = player.PlayerCombatState?.Hand;
         if (hand == null)
             return Error("No hand available");
 
-        if (cardIndex < 0 || cardIndex >= hand.Cards.Count)
-            return Error($"card_index {cardIndex} out of range (hand has {hand.Cards.Count} cards)");
+        // Card by stable uid ("card": "c12") or by index in hand ("card_index": 3)
+        MegaCrit.Sts2.Core.Models.CardModel? card = null;
+        if (data.TryGetValue("card", out var uidElem) && uidElem.ValueKind == JsonValueKind.String)
+        {
+            string uid = uidElem.GetString() ?? "";
+            foreach (var handCard in hand.Cards)
+            {
+                if (string.Equals(StableCardUid(handCard), uid, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    card = handCard;
+                    break;
+                }
+            }
+            if (card == null)
+                return Error($"Card '{uid}' is not in hand");
+        }
+        else
+        {
+            if (!data.TryGetValue("card_index", out var indexElem) || indexElem.ValueKind != JsonValueKind.Number)
+                return Error("Missing 'card' (uid) or 'card_index'");
 
-        var card = hand.Cards[cardIndex];
+            int cardIndex = indexElem.GetInt32();
+            if (cardIndex < 0 || cardIndex >= hand.Cards.Count)
+                return Error($"card_index {cardIndex} out of range (hand has {hand.Cards.Count} cards)");
+
+            card = hand.Cards[cardIndex];
+        }
 
         if (!card.CanPlay(out var reason, out _))
             return Error($"Card '{card.Title}' cannot be played: {reason}");
@@ -406,11 +424,15 @@ public static partial class McpMod
 
         int index = indexElem.GetInt32();
 
-        var allEntries = inventory.AllEntries.ToList();
+        var allEntries = inventory.IsBlitzShop
+            ? inventory.BlitzEntries.Cast<MerchantEntry>().ToList()
+            : inventory.AllEntries.ToList();
         if (index < 0 || index >= allEntries.Count)
             return Error($"Shop item index {index} out of range ({allEntries.Count} items)");
 
         var entry = allEntries[index];
+        if (entry is BlitzMerchantEntry blitzEntry && blitzEntry.Status != BlitzMerchantEntry.BlitzEntryStatus.Available)
+            return Error($"Blitz service is {blitzEntry.Status}");
         if (!entry.IsStocked)
             return Error("Item is sold out");
         if (!entry.EnoughGold)
@@ -954,15 +976,15 @@ public static partial class McpMod
 
         int index = indexElem.GetInt32();
 
-        var holders = FindAll<NTreasureRoomRelicHolder>(relicCollection)
-            .Where(h => h.IsEnabled && h.Visible)
-            .ToList();
+        var holders = GetTreasureHolders(relicCollection);
 
         if (index < 0 || index >= holders.Count)
             return Error($"Relic index {index} out of range ({holders.Count} relics available)");
 
         var holder = holders[index];
         string relicName = SafeGetText(() => holder.Relic?.Model?.Title) ?? "unknown";
+        if (!holder.IsEnabled || !holder.Visible)
+            return Error($"Relic '{relicName}' cannot be picked right now (already voted, or the round is resolving)");
         holder.ForceClick();
 
         return new Dictionary<string, object?>
@@ -1066,19 +1088,10 @@ public static partial class McpMod
         if (uint.TryParse(entityId, out uint combatId))
             return combatState.GetCreature(combatId);
 
-        // Match by entity_id pattern (e.g., "jaw_worm_0")
-        // We rebuild the entity IDs the same way as BuildEnemyState
-        var entityCounts = new Dictionary<string, int>();
         foreach (var creature in combatState.Enemies)
         {
             if (!creature.IsAlive) continue;
-            string baseId = creature.Monster?.Id.Entry ?? "unknown";
-            if (!entityCounts.TryGetValue(baseId, out int count))
-                count = 0;
-            entityCounts[baseId] = count + 1;
-            string generatedId = $"{baseId}_{count}";
-
-            if (generatedId == entityId)
+            if (string.Equals(StableEnemyId(creature), entityId, System.StringComparison.OrdinalIgnoreCase))
                 return creature;
         }
 
@@ -1294,8 +1307,8 @@ public static partial class McpMod
 
         // Character select can outlive or be mounted separately from NMainMenu,
         // so handle it before main-menu-specific routing.
-        var charSelect = FindFirst<NCharacterSelectScreen>(tree.Root);
-        if (charSelect != null && IsNodeVisible(charSelect))
+        var charSelect = FindVisibleCharacterSelectScreen(tree.Root);
+        if (charSelect != null)
         {
             return ExecuteCharacterSelectMenuOption(charSelect, option, seed);
         }
@@ -1323,11 +1336,12 @@ public static partial class McpMod
                 {
                     "standard" => "_standardButton",
                     "daily" => "_dailyButton",
+                    "blitz" => "_blitzButton",
                     "custom" => "_customButton",
                     _ => null
                 };
                 if (fieldName == null)
-                    return Error($"Unknown singleplayer option: {option}. Use: standard, daily, custom, back");
+                    return Error($"Unknown singleplayer option: {option}. Use: standard, daily, blitz, custom, back");
 
                 return ClickMenuButtonField(spSubmenu, fieldName, $"Selected {option}", $"Option '{option}' is not available (locked)");
             }
@@ -1345,11 +1359,12 @@ public static partial class McpMod
                 {
                     "standard" => "_standardButton",
                     "daily" => "_dailyButton",
+                    "blitz" => "_blitzButton",
                     "custom" => "_customButton",
                     _ => null
                 };
                 if (fieldName == null)
-                    return Error($"Unknown multiplayer host option: {option}. Use: standard, daily, custom, back");
+                    return Error($"Unknown multiplayer host option: {option}. Use: standard, daily, blitz, custom, back");
 
                 return ClickMenuButtonField(mpHostSubmenu, fieldName, $"Selected {option}", $"Option '{option}' is not available (locked)");
             }
@@ -1586,10 +1601,24 @@ public static partial class McpMod
     }
 
     private static Dictionary<string, object?> ExecuteCharacterSelectMenuOption(
-        NCharacterSelectScreen charSelect,
+        Control charSelect,
         string option,
         string? seed)
     {
+        var lobby = GetCharacterSelectLobby(charSelect);
+
+        if (option.StartsWith("ascension:", System.StringComparison.OrdinalIgnoreCase))
+        {
+            if (lobby == null)
+                return Error("No lobby to set the ascension on");
+            if (!int.TryParse(option.Substring("ascension:".Length), out int level))
+                return Error("Use ascension:<number>");
+            if (level < 0 || level > lobby.MaxAscension)
+                return Error($"Ascension {level} out of range (0-{lobby.MaxAscension})");
+            lobby.SyncAscensionChange(level);
+            return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"Ascension set to {level}" };
+        }
+
         if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
         {
             // _backButton leaves the lobby (and disconnects in MP). _unreadyButton is a
@@ -1629,14 +1658,14 @@ public static partial class McpMod
             if (!string.IsNullOrWhiteSpace(seed))
             {
                 seed = seed.Trim();
-                if (charSelect.Lobby == null)
+                if (lobby == null)
                 {
                     return Error("Seeded embark is not supported for standard singleplayer from this API. Seed was not applied and the run was not started.");
                 }
 
                 try
                 {
-                    charSelect.Lobby.SetSeed(seed);
+                    lobby.SetSeed(seed);
                 }
                 catch (System.Exception ex)
                 {

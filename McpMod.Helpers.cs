@@ -216,6 +216,28 @@ public static partial class McpMod
     // RunManager.MerchantSynchronizer. GetLocalInventory() throws if the synchronizer
     // has no inventories yet (e.g. right after entering the room), so surface that as
     // null to keep the existing "inventory not ready" handling.
+    /// <summary>Visible character-select screen: the standard one or the Blitz one (same layout, separate class).</summary>
+    private static Godot.Control? FindVisibleCharacterSelectScreen(Godot.Node root)
+    {
+        var standard = FindFirst<MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect.NCharacterSelectScreen>(root);
+        if (standard != null && IsNodeVisible(standard))
+            return standard;
+        var blitz = FindFirst<MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen>(root);
+        if (blitz != null && IsNodeVisible(blitz))
+            return blitz;
+        return null;
+    }
+
+    private static MegaCrit.Sts2.Core.Multiplayer.Game.Lobby.StartRunLobby? GetCharacterSelectLobby(Godot.Control screen)
+    {
+        return screen switch
+        {
+            MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect.NCharacterSelectScreen s => s.Lobby,
+            MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen b => b.Lobby,
+            _ => null
+        };
+    }
+
     private static MegaCrit.Sts2.Core.Entities.Merchant.MerchantInventory? GetLocalMerchantInventory()
     {
         try

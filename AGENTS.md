@@ -3,13 +3,14 @@
 ## MCP Tool Calling Tips
 
 ### State Polling
-- After `combat_end_turn`, the state may show `is_play_phase: false` or `turn: enemy`. Call `get_game_state` again to advance to the next player turn.
-- Sometimes you need to call `get_game_state` twice — once to see enemy turn results, once to see your new hand.
-- Use `format: "json"` during combat for structured data; `format: "markdown"` for map/event overview.
+- Actions wait for the game to settle and return the new state: no pause and no second read needed.
+- `play_turn` plays a list of cards and potions, then ends the turn if asked. It stops and says why on a refused card, a draw, a choice or the end of the fight.
+- `wait_for` blocks until the screen changes, your turn starts or the game is idle (co-op, loading).
+- The default `compact` format describes a relic, power or potion only the first time; `markdown` describes everything again.
 
-### Card Index Shifting
-- **CRITICAL**: Playing a card removes it from hand and shifts all indices. Play cards from RIGHT to LEFT (highest index first) to keep lower indices stable, or re-check state between plays.
-- When targeting, always provide `target` for single-target cards. Entity IDs are UPPER_SNAKE_CASE with a `_0` suffix (e.g. `KIN_PRIEST_0`).
+### Card and Enemy Ids
+- Play cards by id (`c12`), never by hand index: the id stays the same for the whole fight, so the play order is free.
+- When targeting, always provide `target` for single-target cards (e.g. `KIN_PRIEST_0`). An enemy keeps its id when another one dies.
 
 ### Event & Reward Flow
 - Events: `event_choose_option`. After choosing, there's often a "Proceed" option at index 0.
@@ -56,6 +57,5 @@
 
 ### Common Mistakes
 - Blocking when enemies are sleeping/buffing — waste of energy.
-- Not checking card indices after playing — indices shift left.
 - Taking too long to kill bosses — enemies scale every turn.
 - Adding mediocre cards that dilute the deck before boss fights.

@@ -46,8 +46,44 @@ def _profiles_url() -> str:
 def _get_client() -> httpx.AsyncClient:
     global _http
     if _http is None:
-        _http = httpx.AsyncClient(timeout=httpx.Timeout(10), trust_env=_trust_env)
+        # Actions answer once the game has settled (an enemy turn, teammates): allow long replies.
+        _http = httpx.AsyncClient(timeout=httpx.Timeout(150), trust_env=_trust_env)
     return _http
+
+
+# Pause between the cards of a play_turn, so a person can follow on screen. 0 = as fast as the game allows.
+_pace_ms: int = 0
+
+
+def _render(text: str) -> str:
+    """Turn an action reply that carries the settled state into short text: outcome lines, then the state."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if not isinstance(data, dict) or "state" not in data:
+        return text
+
+    state = data["state"]
+    lines: list[str] = []
+    if data.get("error"):
+        lines.append(f"ERROR: {data['error']}")
+    for entry in data.get("log", []):
+        lines.append(f"- {entry}")
+    if data.get("message"):
+        lines.append(str(data["message"]))
+    if "played" in data:
+        lines.append(f"played {data['played']}/{data.get('of')}, turn ended: {data.get('turn_ended')}")
+    if data.get("stopped"):
+        lines.append(f"STOPPED: {data['stopped']}")
+    if data.get("settled") not in (None, "ok"):
+        lines.append(f"[settled: {data['settled']}]")
+    body = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False, indent=1)
+    return "\n".join(lines) + "\n\n" + body
+
+
+def _with_wait(body: dict) -> dict:
+    return {"wait": True, "format": "compact", **body}
 
 
 async def _get(params: dict | None = None) -> str:
@@ -57,9 +93,9 @@ async def _get(params: dict | None = None) -> str:
 
 
 async def _post(body: dict) -> str:
-    r = await _get_client().post(_sp_url(), json=body)
+    r = await _get_client().post(_sp_url(), json=_with_wait(body))
     r.raise_for_status()
-    return r.text
+    return _render(r.text)
 
 
 async def _mp_get(params: dict | None = None) -> str:
@@ -69,9 +105,22 @@ async def _mp_get(params: dict | None = None) -> str:
 
 
 async def _mp_post(body: dict) -> str:
-    r = await _get_client().post(_mp_url(), json=body)
+    r = await _get_client().post(_mp_url(), json=_with_wait(body))
     r.raise_for_status()
-    return r.text
+    return _render(r.text)
+
+
+def _turn_body(plays: list[dict], end_turn: bool, continue_on_draw: bool, timeout_s: int | None) -> dict:
+    body: dict = {
+        "action": "play_turn",
+        "plays": plays,
+        "end_turn": end_turn,
+        "continue_on_draw": continue_on_draw,
+        "pace_ms": _pace_ms,
+    }
+    if timeout_s is not None:
+        body["timeout_ms"] = timeout_s * 1000
+    return body
 
 
 async def _profile_get() -> str:
@@ -159,18 +208,77 @@ def _handle_error(e: Exception) -> str:
 
 
 @mcp.tool()
-async def get_game_state(format: str = "markdown") -> str:
+async def get_game_state(format: str = "compact") -> str:
     """Get the current Slay the Spire 2 game state.
 
-    Returns the full game state including player stats, hand, enemies, potions, etc.
-    The state_type field indicates the current screen (combat, map, event, shop,
-    fake_merchant, etc.).
+    Every action tool already answers with the settled state, so call this only to
+    look without acting. The first line gives the screen (state_type).
 
     Args:
-        format: "markdown" for human-readable output, "json" for structured data.
+        format: "compact" (default): names and numbers, a relic/power/potion description
+            only the first time it is met. "markdown": everything with all descriptions
+            (and makes compact describe everything again). "json": structured data.
     """
     try:
         return await _get({"format": format})
+    except Exception as e:
+        return _handle_error(e)
+
+
+@mcp.tool()
+async def set_pace(pace_ms: int) -> str:
+    """Set the pause between the cards of play_turn / mp_play_turn, for a person watching.
+
+    Args:
+        pace_ms: Milliseconds between two cards. 0 (default) = as fast as the game allows;
+            ~1200 lets a spectator follow.
+    """
+    global _pace_ms
+    _pace_ms = max(0, min(int(pace_ms), 5000))
+    return f"pace set to {_pace_ms} ms"
+
+
+@mcp.tool()
+async def play_turn(
+    plays: list[dict],
+    end_turn: bool = False,
+    continue_on_draw: bool = False,
+    timeout_s: int | None = None,
+) -> str:
+    """[Combat] Play several cards/potions in order in ONE call, optionally end the turn, get the new state.
+
+    Each play resolves fully before the next one starts. The sequence stops, and says why,
+    at the first surprise: a play refused (not enough energy, target dead), new cards drawn
+    into hand (unless continue_on_draw), a choice to make (hand_select / card_select),
+    or the combat ending. With end_turn it then waits for the enemy turn and returns the
+    state at the start of your next turn.
+
+    Args:
+        plays: Ordered steps. A card: {"card": "c12"} or {"card": "c12", "target": "JAW_WORM_0"}
+            (uids are shown in the hand and never change during the combat).
+            A potion: {"potion": 1} or {"potion": 1, "target": "JAW_WORM_0"} (slot number).
+        end_turn: End the turn after the last play (only if every play went through).
+        continue_on_draw: Keep going when a play draws cards. Leave False when the
+            rest of the turn depends on what is drawn.
+        timeout_s: Max seconds to wait for the next turn after end_turn (default 90).
+    """
+    try:
+        return await _post(_turn_body(plays, end_turn, continue_on_draw, timeout_s))
+    except Exception as e:
+        return _handle_error(e)
+
+
+@mcp.tool()
+async def wait_for(until: str = "change", timeout_s: int = 30) -> str:
+    """Block until something happens in the game, then return the state. Replaces sleeping.
+
+    Args:
+        until: "change" (anything differs from now), "screen" (another state_type),
+            "my_turn" (my play phase, or the combat is over), "idle" (animations finished).
+        timeout_s: Give up after this many seconds (max 120) and return the state anyway.
+    """
+    try:
+        return await _post({"action": "wait", "until": until, "timeout_ms": timeout_s * 1000})
     except Exception as e:
         return _handle_error(e)
 
@@ -379,17 +487,21 @@ async def proceed_to_map() -> str:
 
 
 @mcp.tool()
-async def combat_play_card(card_index: int, target: str | None = None) -> str:
-    """[Combat] Play a card from the player's hand.
+async def combat_play_card(
+    card: str | None = None, target: str | None = None, card_index: int | None = None
+) -> str:
+    """[Combat] Play one card from the hand and get the settled state back. For several cards use play_turn.
 
     Args:
-        card_index: Index of the card in hand (0-based, as shown in game state).
+        card: Uid of the card as shown in the hand (e.g. "c12"); it never changes during the combat.
         target: Entity ID of the target enemy (e.g. "JAW_WORM_0"). Required for single-target cards.
-
-    Note that the index can change as cards are played - playing a card will shift the indices of remaining cards in hand.
-    Refer to the latest game state for accurate indices. New cards are drawn to the right, so playing cards from right to left can help maintain more stable indices for remaining cards.
+        card_index: Legacy alternative to card: 0-based position in hand (shifts after every play).
     """
-    body: dict = {"action": "play_card", "card_index": card_index}
+    body: dict = {"action": "play_card"}
+    if card is not None:
+        body["card"] = card
+    elif card_index is not None:
+        body["card_index"] = card_index
     if target is not None:
         body["target"] = target
     try:
@@ -534,6 +646,9 @@ async def shop_purchase(item_index: int) -> str:
 
     Works for both regular shops (state_type: shop) and the fake merchant
     event (state_type: fake_merchant). The fake merchant only sells relics.
+    In a Blitz shop (is_blitz: true) each item is a free service (upgrade,
+    remove, relic, heal...) limited by choices_remaining; some open a
+    follow-up selection screen (deck_select_card, relic_select...).
 
     Args:
         item_index: 0-based index of the item from the shop state.
@@ -761,7 +876,7 @@ async def crystal_sphere_proceed() -> str:
 
 
 @mcp.tool()
-async def mp_get_game_state(format: str = "markdown") -> str:
+async def mp_get_game_state(format: str = "compact") -> str:
     """[Multiplayer] Get the current multiplayer game state.
 
     Returns a summary of all players (HP, gold, alive status) plus full
@@ -770,7 +885,7 @@ async def mp_get_game_state(format: str = "markdown") -> str:
     end-turn ready status. Only works during a multiplayer run.
 
     Args:
-        format: "markdown" for human-readable output, "json" for structured data.
+        format: "compact" (default), "markdown" (all descriptions) or "json". See get_game_state.
     """
     try:
         return await _mp_get({"format": format})
@@ -779,17 +894,63 @@ async def mp_get_game_state(format: str = "markdown") -> str:
 
 
 @mcp.tool()
-async def mp_combat_play_card(card_index: int, target: str | None = None) -> str:
-    """[Multiplayer Combat] Play a card from the local player's hand.
+async def mp_play_turn(
+    plays: list[dict],
+    end_turn: bool = False,
+    continue_on_draw: bool = False,
+    timeout_s: int | None = None,
+) -> str:
+    """[Multiplayer Combat] Same as play_turn, through the multiplayer endpoint.
 
-    Same as singleplayer combat_play_card but routed through the multiplayer
-    endpoint for sync safety.
+    end_turn is a vote: the call returns at the start of the next turn, or after
+    timeout_s (default 30) with "[settled: waiting_for_teammates]" — then use
+    mp_wait_for("my_turn").
 
     Args:
-        card_index: Index of the card in hand (0-based).
-        target: Entity ID of the target enemy (e.g. "JAW_WORM_0"). Required for single-target cards.
+        plays: Ordered steps, e.g. [{"card": "c3", "target": "JAW_WORM_0"}, {"potion": 0}].
+        end_turn: Submit the end-turn vote after the last play.
+        continue_on_draw: Keep going when a play draws cards.
+        timeout_s: Max seconds to wait for the next turn after the vote.
     """
-    body: dict = {"action": "play_card", "card_index": card_index}
+    try:
+        return await _mp_post(_turn_body(plays, end_turn, continue_on_draw, timeout_s))
+    except Exception as e:
+        return _handle_error(e)
+
+
+@mcp.tool()
+async def mp_wait_for(until: str = "change", timeout_s: int = 30) -> str:
+    """[Multiplayer] Block until something happens, then return the state. See wait_for.
+
+    Use "my_turn" after an end-turn vote, "change" or "screen" while teammates choose
+    (votes, merchant, rewards).
+
+    Args:
+        until: "change", "screen", "my_turn" or "idle".
+        timeout_s: Give up after this many seconds (max 120) and return the state anyway.
+    """
+    try:
+        return await _mp_post({"action": "wait", "until": until, "timeout_ms": timeout_s * 1000})
+    except Exception as e:
+        return _handle_error(e)
+
+
+@mcp.tool()
+async def mp_combat_play_card(
+    card: str | None = None, target: str | None = None, card_index: int | None = None
+) -> str:
+    """[Multiplayer Combat] Play one card from the local player's hand; returns the settled state.
+
+    Args:
+        card: Uid of the card as shown in the hand (e.g. "c12").
+        target: Entity ID of the target enemy (e.g. "JAW_WORM_0"). Required for single-target cards.
+        card_index: Legacy alternative to card: 0-based position in hand.
+    """
+    body: dict = {"action": "play_card"}
+    if card is not None:
+        body["card"] = card
+    elif card_index is not None:
+        body["card_index"] = card_index
     if target is not None:
         body["target"] = target
     try:

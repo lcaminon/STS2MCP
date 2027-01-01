@@ -297,6 +297,13 @@ public static partial class McpMod
             var stateTask = RunOnMainThread(() => BuildMultiplayerGameState());
             var state = stateTask.GetAwaiter().GetResult();
 
+            if (format == "compact")
+            {
+                SendText(response, FormatCompact(state), "text/plain");
+                return;
+            }
+            ForgetDescribed();
+
             if (format == "markdown")
             {
                 string md = FormatAsMarkdown(state);
@@ -349,6 +356,9 @@ public static partial class McpMod
 
         string action = actionElem.GetString() ?? "";
 
+        if (TryHandleFastAction(action, parsed, response, multiplayer: true))
+            return;
+
         // Menu actions (FTUE/popup dismissal, game-over, character select, etc.) are
         // scene-tree-driven and equally valid in MP. Route them to the shared handler
         // so MP clients can dismiss blocking FTUE prompts without going through the
@@ -390,6 +400,13 @@ public static partial class McpMod
         {
             var stateTask = RunOnMainThread(() => BuildGameState());
             var state = stateTask.GetAwaiter().GetResult();
+
+            if (format == "compact")
+            {
+                SendText(response, FormatCompact(state), "text/plain");
+                return;
+            }
+            ForgetDescribed();
 
             if (format == "markdown")
             {
@@ -449,6 +466,9 @@ public static partial class McpMod
         }
 
         string action = actionElem.GetString() ?? "";
+
+        if (TryHandleFastAction(action, parsed, response, multiplayer: false))
+            return;
 
         // Handle menu actions separately (no run required)
         if (action == "menu_select")
