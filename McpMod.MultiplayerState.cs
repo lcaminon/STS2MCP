@@ -433,6 +433,31 @@ public static partial class McpMod
         return m?.Invoke(target, args) is true;
     }
 
+    /// <summary>A teammate's energy and hand: every client simulates all players, so they are known locally.</summary>
+    private static void AddTeammateHand(Dictionary<string, object?> entry, Player player)
+    {
+        try
+        {
+            var combatState = player.PlayerCombatState;
+            if (combatState == null) return;
+
+            entry["energy"] = combatState.Energy;
+            var hand = new List<Dictionary<string, object?>>();
+            foreach (var card in combatState.Hand.Cards)
+            {
+                var info = BuildCardInfo(card);
+                info["description"] = SafeGetCardDescription(card);
+                hand.Add(info);
+            }
+            entry["hand"] = hand;
+            entry["draw_pile_count"] = combatState.DrawPile.Cards.Count;
+        }
+        catch (Exception e)
+        {
+            entry["hand_error"] = e.Message;
+        }
+    }
+
     private static List<Dictionary<string, object?>> BuildAllPlayersState(RunState runState)
     {
         bool inCombat = CombatManager.Instance.IsInProgress;
@@ -461,6 +486,7 @@ public static partial class McpMod
                     {
                         entry["pets"] = pets;
                     }
+                    AddTeammateHand(entry, player);
                 }
             }
             players.Add(entry);

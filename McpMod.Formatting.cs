@@ -67,6 +67,17 @@ public static partial class McpMod
                         sb.AppendLine($"  - Pet: **{pet["name"]}** - {petStatus}");
                     }
                 }
+
+                if (p.TryGetValue("hand", out var tHandObj) && tHandObj is List<Dictionary<string, object?>> tHand)
+                {
+                    var cards = new List<string>();
+                    foreach (var card in tHand)
+                    {
+                        NoteDescription("card", card.GetValueOrDefault("name"), card.GetValueOrDefault("description"));
+                        cards.Add($"{card.GetValueOrDefault("name")} ({card.GetValueOrDefault("cost")})");
+                    }
+                    sb.AppendLine($"  - Energy {p.GetValueOrDefault("energy")} | Hand {tHand.Count}: {string.Join(", ", cards)}");
+                }
             }
             sb.AppendLine();
         }
